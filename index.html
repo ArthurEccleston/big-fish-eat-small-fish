@@ -1,0 +1,782 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>大鱼吃小鱼 - Big Fish Eat Small Fish</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: linear-gradient(135deg, #0a1628 0%, #0d2137 50%, #0a2847 100%);
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    height: 100vh;
+    font-family: 'Microsoft YaHei', 'PingFang SC', sans-serif;
+    overflow: hidden;
+    user-select: none;
+  }
+  .game-wrapper {
+    position: relative;
+    border: 3px solid rgba(100, 180, 255, 0.4);
+    border-radius: 16px;
+    box-shadow: 0 0 60px rgba(0, 120, 255, 0.3), inset 0 0 60px rgba(0, 0, 0, 0.2);
+    overflow: hidden;
+  }
+  canvas { display: block; border-radius: 13px; }
+  .ui-overlay {
+    position: absolute;
+    top: 12px;
+    left: 16px;
+    right: 16px;
+    display: flex;
+    justify-content: space-between;
+    pointer-events: none;
+  }
+  .ui-text {
+    color: #fff;
+    font-size: 16px;
+    font-weight: bold;
+    text-shadow: 0 0 10px rgba(100, 180, 255, 0.8), 0 2px 4px rgba(0,0,0,0.6);
+    background: rgba(0, 30, 60, 0.6);
+    padding: 6px 14px;
+    border-radius: 20px;
+    border: 1px solid rgba(100, 180, 255, 0.3);
+    backdrop-filter: blur(4px);
+  }
+</style>
+</head>
+<body>
+<div class="game-wrapper" id="wrapper">
+  <canvas id="game"></canvas>
+  <div class="ui-overlay">
+    <span class="ui-text" id="scoreUI">🐟 得分: 0</span>
+    <span class="ui-text" id="sizeUI">📏 等级: 1</span>
+    <span class="ui-text" id="infoUI">🎮 鼠标移动控制鱼儿</span>
+  </div>
+</div>
+
+<script>
+(function() {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  const W = 900, H = 600;
+  canvas.width = W; canvas.height = H;
+  document.getElementById('wrapper').style.width = W + 'px';
+  document.getElementById('wrapper').style.height = H + 'px';
+
+  // --- State ---
+  let mouseX = W / 2, mouseY = H / 2;
+  let gameOver = false;
+  let paused = false;
+
+  // --- Player ---
+  const player = {
+    x: W / 2, y: H / 2,
+    size: 20,
+    vx: 0, vy: 0,
+    targetSize: 20,
+    score: 0,
+    level: 1,
+    color: '#ff6b35',
+    eyeColor: '#fff',
+    tailAngle: 0,
+    mouthOpen: 0,
+  };
+
+  // --- AI Fish ---
+  let fishes = [];
+  const MAX_FISH = 25;
+  const MIN_FISH = 12;
+
+  // --- Particles ---
+  let particles = [];
+  let bubbles = [];
+
+  // --- Food ---
+  let foods = [];
+
+  // --- Camera shake ---
+  let shakeX = 0, shakeY = 0;
+  let shakeTime = 0;
+
+  // --- Input ---
+  let keys = {};
+  let useKeyboard = false;
+
+  canvas.addEventListener('mousemove', e => {
+    const rect = canvas.getBoundingClientRect();
+    mouseX = (e.clientX - rect.left) * (W / rect.width);
+    mouseY = (e.clientY - rect.top) * (H / rect.height);
+    useKeyboard = false;
+    document.getElementById('infoUI').textContent = '🎮 鼠标移动控制鱼儿';
+  });
+
+  canvas.addEventListener('touchmove', e => {
+    e.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    mouseX = (e.touches[0].clientX - rect.left) * (W / rect.width);
+    mouseY = (e.touches[0].clientY - rect.top) * (H / rect.height);
+    useKeyboard = false;
+  }, { passive: false });
+
+  window.addEventListener('keydown', e => {
+    keys[e.key] = true;
+    useKeyboard = true;
+    document.getElementById('infoUI').textContent = '🎮 方向键 / WASD 控制鱼儿';
+    if (e.key === 'p') paused = !paused;
+    if (e.key === 'r' && gameOver) restartGame();
+  });
+  window.addEventListener('keyup', e => { keys[e.key] = false; });
+
+  // --- Restart ---
+  function restartGame() {
+    player.x = W / 2; player.y = H / 2;
+    player.size = 20; player.targetSize = 20;
+    player.score = 0; player.level = 1;
+    player.vx = 0; player.vy = 0;
+    player.color = '#ff6b35';
+    gameOver = false;
+    fishes = [];
+    particles = [];
+    foods = [];
+    bubbles = [];
+    spawnInitialFishes();
+    updateUI();
+    document.getElementById('infoUI').textContent = '🎮 鼠标移动控制鱼儿';
+  }
+
+  // --- UI ---
+  function updateUI() {
+    document.getElementById('scoreUI').textContent = '🐟 得分: ' + Math.floor(player.score);
+    document.getElementById('sizeUI').textContent = '📏 等级: ' + player.level + ' (' + Math.floor(player.size) + ')';
+  }
+
+  // --- Spawn AI Fish ---
+  function spawnFish(forceSize) {
+    const margin = 40;
+    const side = Math.floor(Math.random() * 4);
+    let x, y;
+    if (side === 0) { x = Math.random() * W; y = -margin; }       // top
+    else if (side === 1) { x = W + margin; y = Math.random() * H; } // right
+    else if (side === 2) { x = Math.random() * W; y = H + margin; } // bottom
+    else { x = -margin; y = Math.random() * H; }                    // left
+
+    const sizeVar = forceSize ? forceSize : (8 + Math.random() * (player.size + 30));
+    const size = Math.max(8, Math.min(80, sizeVar));
+
+    const hue = Math.random() * 360;
+    const colors = [
+      `hsl(${hue}, 70%, 55%)`,
+      `hsl(${(hue + 30) % 360}, 65%, 50%)`,
+      `hsl(${(hue + 60) % 360}, 75%, 45%)`,
+      `hsl(${(hue + 180) % 360}, 60%, 55%)`,
+    ];
+
+    return {
+      x, y,
+      size,
+      vx: (Math.random() - 0.5) * (2 + 10 / size),
+      vy: (Math.random() - 0.5) * (2 + 10 / size),
+      color: colors[Math.floor(Math.random() * colors.length)],
+      tailAngle: Math.random() * Math.PI * 2,
+      tailSpeed: 0.05 + Math.random() * 0.1,
+      wiggle: Math.random() * Math.PI * 2,
+      fleeTimer: 0,
+      time: Math.random() * 100,
+    };
+  }
+
+  function spawnInitialFishes() {
+    for (let i = 0; i < MIN_FISH; i++) {
+      const f = spawnFish();
+      f.x = Math.random() * W;
+      f.y = Math.random() * H;
+      fishes.push(f);
+    }
+  }
+
+  // --- Food ---
+  function spawnFood() {
+    return {
+      x: Math.random() * W,
+      y: Math.random() * H,
+      size: 3 + Math.random() * 5,
+      life: 300 + Math.random() * 300,
+    };
+  }
+
+  // --- Particles ---
+  function spawnParticles(x, y, count, color) {
+    for (let i = 0; i < count; i++) {
+      particles.push({
+        x, y,
+        vx: (Math.random() - 0.5) * 4,
+        vy: (Math.random() - 0.5) * 4,
+        life: 25 + Math.random() * 25,
+        maxLife: 25 + Math.random() * 25,
+        size: 2 + Math.random() * 4,
+        color,
+      });
+    }
+  }
+
+  // --- Bubble ---
+  function spawnBubble(x, y) {
+    bubbles.push({
+      x: x + (Math.random() - 0.5) * 10,
+      y: y + 10,
+      size: 1 + Math.random() * 3,
+      speed: 0.3 + Math.random() * 1.2,
+      life: 100 + Math.random() * 200,
+      maxLife: 100 + Math.random() * 200,
+    });
+  }
+
+  // --- Draw fish ---
+  function drawFish(x, y, size, angle, color, tailWag, mouthOpen, isPlayer) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    ctx.scale(size / 30, size / 30);
+
+    // Shadow
+    ctx.shadowColor = 'rgba(0,0,0,0.3)';
+    ctx.shadowBlur = 8;
+    ctx.shadowOffsetY = 3;
+
+    // Body
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 18, 9, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Tail
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    const tailX = -16;
+    const tailWave = Math.sin(tailWag) * 7;
+    ctx.moveTo(tailX, 0);
+    ctx.quadraticCurveTo(tailX - 10, -10 + tailWave, tailX - 14, -5 + tailWave);
+    ctx.quadraticCurveTo(tailX - 10, tailWave, tailX - 14, 5 + tailWave);
+    ctx.quadraticCurveTo(tailX - 10, 10 + tailWave, tailX, 0);
+    ctx.fill();
+
+    // Dorsal fin
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(-4, -9);
+    ctx.quadraticCurveTo(0, -16, 6, -9);
+    ctx.fill();
+
+    // Belly fin
+    ctx.fillStyle = shadeColor(color, -20);
+    ctx.beginPath();
+    ctx.moveTo(-2, 9);
+    ctx.quadraticCurveTo(4, 15, 10, 9);
+    ctx.fill();
+
+    // Mouth
+    ctx.strokeStyle = 'rgba(0,0,0,0.5)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(18, -2);
+    ctx.quadraticCurveTo(18 + mouthOpen * 4, 0, 18, 2);
+    ctx.stroke();
+
+    // Eye
+    const eyeX = 10, eyeY = -3;
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(eyeX, eyeY, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#111';
+    ctx.beginPath();
+    ctx.arc(eyeX + 1, eyeY, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(eyeX + 0.5, eyeY - 0.5, 0.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Gills
+    ctx.strokeStyle = 'rgba(0,0,0,0.2)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(2, -3, 4, -0.5, 0.7);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(2, 3, 4, -0.7, 0.5);
+    ctx.stroke();
+
+    // Scales pattern
+    ctx.strokeStyle = 'rgba(255,255,255,0.15)';
+    ctx.lineWidth = 0.5;
+    for (let i = -6; i <= 12; i += 4) {
+      ctx.beginPath();
+      ctx.arc(i, 0, 7, -0.6, 0.6);
+      ctx.stroke();
+    }
+
+    // Player indicator
+    if (isPlayer) {
+      ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 20, 11, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  function shadeColor(color, percent) {
+    const num = parseInt(color.replace('#',''), 16);
+    const amt = Math.round(2.55 * percent);
+    const R = Math.max(0, Math.min(255, (num >> 16) + amt));
+    const G = Math.max(0, Math.min(255, (num >> 8 & 0x00FF00) + amt));
+    const B = Math.max(0, Math.min(255, (num & 0x0000FF) + amt));
+    return `rgb(${R},${G},${B})`;
+  }
+
+  // --- Draw background ---
+  function drawBackground() {
+    // Water gradient
+    const grad = ctx.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, '#0b3d6b');
+    grad.addColorStop(0.3, '#0e4f7a');
+    grad.addColorStop(0.6, '#0a3058');
+    grad.addColorStop(1, '#061e38');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    // Light rays
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < 5; i++) {
+      const rx = (i * 200 + Date.now() * 0.002) % (W + 200) - 100;
+      const grad2 = ctx.createLinearGradient(rx, 0, rx + 60, H);
+      grad2.addColorStop(0, 'rgba(120, 200, 255, 0.06)');
+      grad2.addColorStop(1, 'rgba(0, 50, 100, 0.0)');
+      ctx.fillStyle = grad2;
+      ctx.fillRect(rx, 0, 60, H);
+    }
+    ctx.globalCompositeOperation = 'source-over';
+
+    // Sand bottom
+    ctx.fillStyle = '#1a3a2a';
+    ctx.beginPath();
+    ctx.moveTo(0, H);
+    for (let x = 0; x < W; x += 40) {
+      ctx.lineTo(x, H - 25 - Math.sin(x * 0.04) * 12 - Math.sin(x * 0.1 + 2) * 5);
+    }
+    ctx.lineTo(W, H);
+    ctx.fill();
+
+    // Seaweed
+    for (let i = 0; i < 8; i++) {
+      const sx = i * 130 + 30;
+      const sway = Math.sin(Date.now() * 0.001 + i) * 5;
+      ctx.strokeStyle = `hsl(${140 + i * 10}, 60%, ${25 + i * 3}%)`;
+      ctx.lineWidth = 4 + i % 3;
+      ctx.beginPath();
+      ctx.moveTo(sx, H - 20);
+      ctx.quadraticCurveTo(sx + sway, H - 55, sx + sway * 1.5, H - 80 - i * 15);
+      ctx.quadraticCurveTo(sx + sway * 2, H - 40, sx + sway * 1.2, H - 25);
+      ctx.stroke();
+    }
+  }
+
+  // --- Draw bubbles ---
+  function drawBubbles() {
+    for (const b of bubbles) {
+      const alpha = Math.min(1, b.life / 60);
+      ctx.strokeStyle = `rgba(180, 220, 255, ${alpha * 0.5})`;
+      ctx.fillStyle = `rgba(200, 235, 255, ${alpha * 0.2})`;
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.size, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Highlight
+      ctx.fillStyle = `rgba(255, 255, 255, ${alpha * 0.6})`;
+      ctx.beginPath();
+      ctx.arc(b.x - b.size * 0.25, b.y - b.size * 0.25, b.size * 0.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // --- Draw food ---
+  function drawFood() {
+    for (const f of foods) {
+      const alpha = Math.min(1, f.life / 100);
+      ctx.fillStyle = `rgba(100, 255, 150, ${alpha * 0.7})`;
+      ctx.beginPath();
+      ctx.arc(f.x, f.y, f.size, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = `rgba(255, 255, 100, ${alpha * 0.5})`;
+      ctx.beginPath();
+      ctx.arc(f.x - 1, f.y - 1, f.size * 0.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // --- Draw particles ---
+  function drawParticles() {
+    for (const p of particles) {
+      const alpha = p.life / p.maxLife;
+      ctx.fillStyle = p.color.replace(')', `, ${alpha})`).replace('rgb', 'rgba');
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size * alpha, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // --- Draw danger indicator ---
+  function drawDangerIndicators() {
+    for (const f of fishes) {
+      if (f.size > player.size * 1.05) {
+        const dx = f.x - player.x;
+        const dy = f.y - player.y;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        if (dist < 150) {
+          const alpha = Math.max(0, 1 - dist / 150);
+          ctx.strokeStyle = `rgba(255, 50, 50, ${alpha * 0.5})`;
+          ctx.lineWidth = 2;
+          ctx.setLineDash([5, 5]);
+          ctx.beginPath();
+          ctx.arc(f.x, f.y, f.size + 8, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+    }
+  }
+
+  // --- Update ---
+  function update(dt) {
+    if (gameOver || paused) return;
+
+    dt = Math.min(dt, 50);
+
+    // Keyboard movement
+    if (useKeyboard) {
+      const speed = 4 + 40 / player.size;
+      if (keys['ArrowLeft'] || keys['a'] || keys['A']) mouseX -= speed * dt;
+      if (keys['ArrowRight'] || keys['d'] || keys['D']) mouseX += speed * dt;
+      if (keys['ArrowUp'] || keys['w'] || keys['W']) mouseY -= speed * dt;
+      if (keys['ArrowDown'] || keys['s'] || keys['S']) mouseY += speed * dt;
+      mouseX = Math.max(0, Math.min(W, mouseX));
+      mouseY = Math.max(0, Math.min(H, mouseY));
+    }
+
+    // Smooth player movement
+    const targetX = mouseX, targetY = mouseY;
+    const smoothFactor = 0.08;
+    player.vx += (targetX - player.x) * smoothFactor;
+    player.vy += (targetY - player.y) * smoothFactor;
+    player.vx *= 0.92;
+    player.vy *= 0.92;
+    player.x += player.vx;
+    player.y += player.vy;
+
+    // Player size smoothing
+    player.size += (player.targetSize - player.size) * 0.08;
+
+    // Clamp player
+    player.x = Math.max(-30, Math.min(W + 30, player.x));
+    player.y = Math.max(-30, Math.min(H + 30, player.y));
+
+    // Player angle
+    const pAngle = Math.atan2(player.vy, player.vx);
+
+    // Player mouth animation
+    player.mouthOpen = Math.sin(Date.now() * 0.008) * 0.3 + 0.5;
+
+    // Update AI fish
+    for (const f of fishes) {
+      f.time += dt;
+
+      // Flee from bigger fish, chase smaller
+      const dxP = player.x - f.x;
+      const dyP = player.y - f.y;
+      const distP = Math.sqrt(dxP * dxP + dyP * dyP);
+
+      if (player.size > f.size * 1.1) {
+        // Player is bigger -> flee
+        f.fleeTimer = Math.max(0, f.fleeTimer - dt);
+        if (distP < 150 && distP > 0) {
+          f.fleeTimer = 30;
+          const fleeForce = 3;
+          f.vx -= (dxP / distP) * fleeForce * 0.05;
+          f.vy -= (dyP / distP) * fleeForce * 0.05;
+        }
+      } else if (f.size > player.size * 1.05) {
+        // Fish is bigger -> chase player slightly
+        f.fleeTimer = Math.max(0, f.fleeTimer - dt);
+        if (distP < 200 && distP > 0) {
+          f.vx += (dxP / distP) * 1.5 * 0.02;
+          f.vy += (dyP / distP) * 1.5 * 0.02;
+        }
+      }
+
+      // Wander
+      if (f.fleeTimer <= 0) {
+        f.vx += Math.sin(f.time * 0.003 + f.wiggle) * 0.03;
+        f.vy += Math.cos(f.time * 0.004 + f.wiggle) * 0.03;
+      }
+
+      // Drag
+      f.vx *= 0.98;
+      f.vy *= 0.98;
+
+      // Speed limit
+      const maxSpeed = 3 + 15 / f.size;
+      const speed = Math.sqrt(f.vx * f.vx + f.vy * f.vy);
+      if (speed > maxSpeed) {
+        f.vx = (f.vx / speed) * maxSpeed;
+        f.vy = (f.vy / speed) * maxSpeed;
+      }
+
+      f.x += f.vx;
+      f.y += f.vy;
+
+      // Wrap around
+      const m = 60;
+      if (f.x < -m) f.x = W + m;
+      if (f.x > W + m) f.x = -m;
+      if (f.y < -m) f.y = H + m;
+      if (f.y > H + m) f.y = -m;
+
+      // Tail animation
+      f.tailAngle += f.tailSpeed * (1 + speed * 0.5);
+    }
+
+    // Check eating
+    for (let i = fishes.length - 1; i >= 0; i--) {
+      const f = fishes[i];
+      const dx = player.x - f.x;
+      const dy = player.y - f.y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      const eatDist = player.size * 0.7 + f.size * 0.5;
+
+      if (dist < eatDist) {
+        if (player.size > f.size * 1.05) {
+          // Eat!
+          const points = Math.floor(f.size * 10);
+          player.score += points;
+          player.targetSize += f.size * 0.15;
+          spawnParticles(f.x, f.y, Math.floor(f.size / 3), f.color);
+          fishes.splice(i, 1);
+
+          // Play eat sound effect via small vibration
+          if (f.size > 15) {
+            shakeTime = 8;
+          }
+        } else if (f.size > player.size * 1.08) {
+          // Game over - eaten by bigger fish
+          gameOver = true;
+          spawnParticles(player.x, player.y, 30, player.color);
+          document.getElementById('infoUI').textContent = '💀 游戏结束！按 R 重新开始';
+          break;
+        }
+      }
+    }
+
+    // Prevent being eaten — continuous check
+    if (!gameOver) {
+      for (const f of fishes) {
+        const dx = player.x - f.x;
+        const dy = player.y - f.y;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        if (dist < f.size * 0.7 && f.size > player.size * 1.08) {
+          gameOver = true;
+          spawnParticles(player.x, player.y, 30, player.color);
+          document.getElementById('infoUI').textContent = '💀 游戏结束！按 R 重新开始';
+          break;
+        }
+      }
+    }
+
+    // Eat food
+    for (let i = foods.length - 1; i >= 0; i--) {
+      const f = foods[i];
+      const dx = player.x - f.x;
+      const dy = player.y - f.y;
+      if (Math.sqrt(dx * dx + dy * dy) < player.size * 0.5) {
+        player.score += 5;
+        player.targetSize += 0.3;
+        foods.splice(i, 1);
+        spawnBubble(player.x, player.y);
+      }
+    }
+
+    // Update particles
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.x += p.vx;
+      p.y += p.vy;
+      p.life--;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+
+    // Update bubbles
+    for (let i = bubbles.length - 1; i >= 0; i--) {
+      const b = bubbles[i];
+      b.y -= b.speed;
+      b.x += Math.sin(b.life * 0.05) * 0.3;
+      b.life--;
+      if (b.life <= 0) bubbles.splice(i, 1);
+    }
+
+    // Update food
+    for (let i = foods.length - 1; i >= 0; i--) {
+      foods[i].life--;
+      if (foods[i].life <= 0) foods.splice(i, 1);
+    }
+
+    // Camera shake
+    if (shakeTime > 0) {
+      shakeX = (Math.random() - 0.5) * 4;
+      shakeY = (Math.random() - 0.5) * 4;
+      shakeTime--;
+    } else {
+      shakeX = 0; shakeY = 0;
+    }
+
+    // Level
+    player.level = Math.floor(player.size / 15) + 1;
+
+    // Spawn food
+    if (foods.length < 5 && Math.random() < 0.02) {
+      foods.push(spawnFood());
+    }
+
+    // Spawn bubbles near player
+    if (Math.random() < 0.3) {
+      spawnBubble(player.x, player.y);
+    }
+
+    // Maintain fish population
+    while (fishes.length < MIN_FISH) {
+      fishes.push(spawnFish());
+    }
+    if (fishes.length < MAX_FISH && Math.random() < 0.05) {
+      fishes.push(spawnFish());
+    }
+
+    // Cap max fish
+    while (fishes.length > MAX_FISH) {
+      fishes.pop();
+    }
+
+    updateUI();
+  }
+
+  // --- Render ---
+  function render() {
+    ctx.clearRect(0, 0, W, H);
+
+    drawBackground();
+
+    // Apply shake
+    ctx.save();
+    ctx.translate(shakeX, shakeY);
+
+    drawBubbles();
+    drawFood();
+
+    // Draw AI fish (sorted by size)
+    const sorted = [...fishes].sort((a, b) => a.size - b.size);
+    for (const f of sorted) {
+      const angle = Math.atan2(f.vy, f.vx);
+      const isDanger = f.size > player.size * 1.05;
+      drawFish(f.x, f.y, f.size, angle, f.color, f.tailAngle, Math.sin(f.time * 0.1) * 0.3 + 0.3, false);
+      if (isDanger) {
+        // Danger glow
+        ctx.save();
+        ctx.translate(f.x, f.y);
+        ctx.fillStyle = 'rgba(255, 0, 0, 0.08)';
+        ctx.beginPath();
+        ctx.arc(0, 0, f.size + 10, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    drawDangerIndicators();
+
+    // Draw player
+    const pAngle = Math.atan2(player.vy, player.vx);
+    drawFish(player.x, player.y, player.size, pAngle, player.color, Date.now() * 0.015, player.mouthOpen, true);
+
+    drawParticles();
+
+    ctx.restore();
+
+    // Game Over overlay
+    if (gameOver) {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+      ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 42px "Microsoft YaHei", "PingFang SC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.shadowColor = 'rgba(255, 80, 80, 0.8)';
+      ctx.shadowBlur = 20;
+      ctx.fillText('游戏结束', W / 2, H / 2 - 20);
+      ctx.shadowBlur = 0;
+      ctx.font = '20px "Microsoft YaHei", "PingFang SC", sans-serif';
+      ctx.fillStyle = '#cde';
+      ctx.fillText('得分: ' + Math.floor(player.score) + ' | 等级: ' + player.level, W / 2, H / 2 + 25);
+      ctx.fillText('按 R 重新开始', W / 2, H / 2 + 55);
+      ctx.textAlign = 'start';
+    }
+
+    // Pause overlay
+    if (paused && !gameOver) {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+      ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 36px "Microsoft YaHei", "PingFang SC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('暂停中', W / 2, H / 2);
+      ctx.textAlign = 'start';
+    }
+
+    // Size comparison guide
+    const guideAlpha = 0.25;
+    ctx.fillStyle = `rgba(255, 255, 255, ${guideAlpha})`;
+    ctx.font = '11px "Microsoft YaHei", "PingFang SC", sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText('🟢 绿色光点可吃 | 🔴 红色光圈危险 | P 暂停 | R 重来', W - 16, H - 8);
+    ctx.textAlign = 'start';
+  }
+
+  // --- Game Loop ---
+  let lastTime = performance.now();
+  function loop(time) {
+    const dt = (time - lastTime) / 16.67; // normalize to ~60fps
+    lastTime = time;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+
+  // --- Init ---
+  spawnInitialFishes();
+  for (let i = 0; i < 6; i++) foods.push(spawnFood());
+  for (let i = 0; i < 30; i++) {
+    bubbles.push({
+      x: Math.random() * W,
+      y: Math.random() * H,
+      size: 1 + Math.random() * 3,
+      speed: 0.3 + Math.random() * 1.2,
+      life: Math.random() * 300,
+      maxLife: 300,
+    });
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
